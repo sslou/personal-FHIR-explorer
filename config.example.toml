@@ -1,0 +1,31 @@
+[app]
+# Prefer Epic Sandbox when EPIC_CLIENT_ID is set in .env.sandbox.
+# Use "mock" to start in Offline Simulation.
+mode = "auto"
+listen_host = "127.0.0.1"
+listen_port = 8765
+max_pages = 20
+max_records = 2000
+request_timeout_seconds = 15
+# Required when the active oauth redirect uses HTTPS. Use a certificate the browser trusts.
+# tls_certfile = "/absolute/path/to/loopback-cert.pem"
+# tls_keyfile = "/absolute/path/to/loopback-key.pem"
+
+[mock]
+fhir_base_url = "http://mock.fhir.local/r4"
+client_id = "synthetic-public-client"
+redirect_uri = "http://localhost:8765/oauth/callback"
+smart_scope_version = "2"
+
+[sandbox]
+fhir_base_url = "https://fhir.epic.com/interconnect-fhir-oauth/api/FHIR/R4"
+client_id = "REPLACE_WITH_SANDBOX_CLIENT_ID"
+redirect_uri = "http://localhost:8765/oauth/callback"
+smart_scope_version = "2"
+
+[production]
+# Placeholder only. Select Production Server to load the separate settings file specified in app/config.py.
+fhir_base_url = "REPLACE_WITH_VERIFIED_HEALTH_SYSTEM_R4_URL"
+client_id = "REPLACE_WITH_PRODUCTION_CLIENT_ID"
+redirect_uri = "REPLACE_WITH_EPIC_APPROVED_HTTPS_CALLBACK"
+smart_scope_version = "2"

@@ -1,0 +1,37 @@
+# Local configuration and patient data
+config.toml
+.env
+.env.*
+data/
+exports/
+private-data/
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+
+# Local development notes and browser sessions
+/AGENTS.md
+/ROADMAP.md
+.codex/
+.playwright-mcp/
+
+# Python / Conda environments and caches
+.conda/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage
+htmlcov/
+*.log
+
+# OS/editor noise
+.DS_Store
+.idea/
+.vscode/
