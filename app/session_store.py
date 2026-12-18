@@ -161,6 +161,7 @@ class BrowserSession:
     observation_comparison: list[QueryResult] = field(default_factory=list)
     mode: str | None = None
     production_config: AppConfig | None = None
+    saved_manifest: dict[str, Any] | None = None
     response_bytes: int = 0
     response_count: int = 0
     retrieval: RetrievalProgress | None = None
@@ -201,6 +202,7 @@ class BrowserSession:
         del self.request_history[:-100]
 
     def clear_connection(self) -> None:
+        self.saved_manifest = None
         self.pending = None
         self.clear_token()
         self.token_type = None

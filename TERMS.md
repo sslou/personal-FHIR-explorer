@@ -18,7 +18,7 @@ The viewer keeps records and the access token in memory. Sessions expire after o
 
 Select **Disconnect** to clear the local connection and its records. To revoke authorization, use your healthcare organization’s connected app settings. Sign out of MyChart separately.
 
-**Confirmed exports contain unencrypted health data and identifiers.** They remain on your computer after disconnecting. To remove or replace a copy, select **Confirm deletion** and **Delete this export** or delete the [local files](README.md#export-and-deletion). Retrieve and export updated records if needed. Backups and synced copies may remain.
+**Confirmed exports contain unencrypted health data and identifiers.** They remain on your computer after disconnecting. Anyone who can access the running local viewer can open them without signing in to MyChart. To remove or replace a copy, select **Confirm deletion** and **Delete this export** or delete the [local files](README.md#export-and-deletion). Retrieve and export updated records if needed. Backups and synced copies may remain.
 
 ## Disclaimer and limitation of liability
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -218,7 +219,9 @@ def _search_coverage(session: BrowserSession, *, sandbox: bool) -> str:
         reported = str(result.total) if result.total is not None else "Unknown"
         if result.total_conflict:
             reported = "Conflicting"
-        if result.partial_reason:
+        if session.saved_manifest and result.partial_reason:
+            status = _e(result.partial_reason)
+        elif result.partial_reason:
             status = "Stopped" if loaded else "Failed"
             if result.request_events and result.request_events[-1]["status"] >= 400:
                 status += f' · HTTP {result.request_events[-1]["status"]}'
@@ -247,10 +250,12 @@ def _search_coverage(session: BrowserSession, *, sandbox: bool) -> str:
             rows.append(f'<tr><td>{_e(PRESETS[key].label)}</td><td>—</td><td>—</td><td>{status}</td></tr>')
     if not rows:
         return f'<section class="card">{examples}</section>' if examples else ""
-    return f'''<section class="card coverage"><p class="eyebrow">Current session</p>
+    guidance = ("Only saved pages are available." if session.saved_manifest else
+                "Follow <strong>More pages</strong> even if the server total looks complete.")
+    return f'''<section class="card coverage"><p class="eyebrow">{"Saved export" if session.saved_manifest else "Current session"}</p>
       <h2>What was retrieved</h2>{examples}
       <p class="muted">Only selected searches appear here. Each search counts distinct records.
-      Rows can overlap. Follow <strong>More pages</strong> even if the server total looks complete.
+      Rows can overlap. {guidance}
       The last page can still omit chart data.</p>
       <div class="table-wrap"><table><thead><tr><th>Search</th><th>Loaded</th>
       <th>Server total</th><th>Progress</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>
@@ -357,13 +362,34 @@ def _observation_comparison_html(session: BrowserSession, *, sandbox: bool) -> s
       </section>'''
 
 
+_SOURCE_NAMES = {"mock": "Offline Simulation", "sandbox": "Epic Sandbox", "production": "Production Server"}
+
+
+def _saved_picker(session: BrowserSession, snapshots: list[tuple[str, str, str]]) -> str:
+    rows = "".join(f'''<li><strong>{_SOURCE_NAMES[mode]}</strong> · Modified {_e(modified)}
+        <button type="submit" name="export_id" value="{_e(identifier)}">Open export</button></li>'''
+        for identifier, mode, modified in snapshots)
+    return f'''<section class="card"><h2>Saved exports</h2>
+      <p>Open a read-only copy on this device without signing in. Exports may contain private health records.</p>
+      <form method="post" action="/open-export"><input type="hidden" name="csrf" value="{_e(session.csrf_token)}">
+      <ul class="export-list">{rows or "<li>No saved exports found.</li>"}</ul></form></section>'''
+
+
+def _page_shell(mode_switch: str, content: str, navigation: str = "") -> str:
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>Personal FHIR Explorer</title><link rel="stylesheet" href="/static/app.css">
+      <link rel="stylesheet" href="/static/chart.css"><script src="/static/app.js" defer></script></head>
+      <body><header class="topbar"><h1>Personal FHIR Explorer</h1>{navigation}{mode_switch}</header>
+      <main>{content}</main><footer>Runs on loopback only. No external fonts, scripts, analytics, or data service.</footer></body></html>'''
+
+
 def render_page(session: BrowserSession, config: AppConfig, notice: str = "",
                 export_paths: list[tuple[str, str]] | None = None, *,
+                snapshots: list[tuple[str, str, str]] | None = None,
                 sandbox_issue: str | None = None) -> str:
     active = config.active
     production = config.mode == "production"
-    mode_label = {"mock": "OFFLINE SIMULATION", "sandbox": "EPIC SANDBOX",
-                  "production": "PRODUCTION SERVER"}[config.mode]
+    mode_label = _SOURCE_NAMES[config.mode].upper()
     mode_class = config.mode
     client_suffix = active.client_id[-8:] if len(active.client_id) > 8 else active.client_id
     expires = "—"
@@ -374,12 +400,17 @@ def render_page(session: BrowserSession, config: AppConfig, notice: str = "",
     banner = f'<div class="notice" role="status">{_e(notice)}</div>' if notice else ""
     if production:
         banner = '<div class="production-banner">Production Server · Real patient records</div>' + banner
-    mode_switch = f'''<form class="mode-switch" method="post" action="/mode" aria-label="Data source">
+    source = session.mode or config.mode
+    confirm_switch = source != "saved" and (session.patient_id or session.pending or session.access_token)
+    mode_switch = f'''<form class="mode-switch" method="post" action="/mode" aria-label="Data source"{" data-confirm-switch" if confirm_switch else ""}>
       <input type="hidden" name="csrf" value="{_e(session.csrf_token)}">
-      <button type="submit" name="mode" value="sandbox" aria-pressed="{str(config.mode == 'sandbox').lower()}"{" disabled" if sandbox_issue else ""}>Epic Sandbox</button>
-      <button type="submit" name="mode" value="mock" aria-pressed="{str(config.is_mock).lower()}">Offline Simulation</button>
-      <button type="submit" name="mode" value="production" aria-pressed="{str(production).lower()}">Production Server</button>
+      <button type="submit" name="mode" value="sandbox" aria-pressed="{str(source == 'sandbox').lower()}"{" disabled" if sandbox_issue else ""}>Epic Sandbox</button>
+      <button type="submit" name="mode" value="mock" aria-pressed="{str(source == 'mock').lower()}">Offline Simulation</button>
+      <button type="submit" name="mode" value="production" aria-pressed="{str(source == 'production').lower()}">Production Server</button>
+      <button type="submit" name="mode" value="saved" aria-pressed="{str(source == 'saved').lower()}">Saved Exports</button>
       </form>'''
+    if snapshots is not None:
+        return _page_shell(mode_switch, banner + _saved_picker(session, snapshots))
     mode_note = f'<p class="warning">Epic Sandbox is unavailable. {_e(sandbox_issue)}</p>' if sandbox_issue else ""
     if session.patient_id or session.pending:
         mode_note += '<p class="muted">Switching data sources clears the current connection and in-memory results.</p>'
@@ -396,7 +427,8 @@ def render_page(session: BrowserSession, config: AppConfig, notice: str = "",
     queries = "".join(_query_html(result, session, can_fetch_binary) for result in reversed(session.queries))
     collected = collect_records(session.queries)
     overview_html = _patient_overview_html(session, collected) if session.queries else ""
-    sandbox = not config.is_mock
+    saved = session.saved_manifest
+    sandbox = not config.is_mock and not saved
     comparison_html = _observation_comparison_html(session, sandbox=sandbox)
     if session.patient_id and session.patient and session.access_token:
         grouped_presets: dict[str, list[str]] = {}
@@ -496,7 +528,7 @@ def render_page(session: BrowserSession, config: AppConfig, notice: str = "",
             <label>Page size<input name="count" type="number" min="1" max="200" value="50"></label>
             <button type="submit">Send FHIR GET</button>
           </form>{note_panel}<p class="muted">The app inserts the current patient reference using the resource's patient search parameter. Only selected API variants are enabled in this explorer; Epic can still deny access based on client registration or health-system settings. {search_behavior}</p>{api_details}</section>'''
-    else:
+    elif not saved:
         api_groups = {
             "Observation": {"obs_labs", "obs_vitals", "obs_social", "obs_smartdata", "obs_assessments"},
             "Problems and encounters": {"condition_history", "condition_problems", "condition_diagnoses", "encounters"},
@@ -601,7 +633,8 @@ def render_page(session: BrowserSession, config: AppConfig, notice: str = "",
           <button class="danger" type="submit">Delete this export</button></form></li>''' for export_id, path in paths)
         remaining = sum(bool(query.next_url) for query in session.queries)
         export_confirmation = ('''<label class="confirm"><input type="checkbox" name="confirm_export" value="yes" required>
-          Save identifiable health records as unencrypted JSON on this device. Files may be included in backups.</label>''' if production else "")
+          Save identifiable health records as unencrypted JSON on this device. Anyone with access to the running
+          viewer can reopen them without signing in. Files may be included in backups.</label>''' if production else "")
         exports = f'''<section class="card"><p class="eyebrow">Optional local storage</p><h2>Export or delete local data</h2>
           <p>Export saves only the responses already fetched. {remaining} search(es) have more pages available.</p>
           <form method="post" action="/export"><input type="hidden" name="csrf" value="{_e(session.csrf_token)}">{export_confirmation}<button class="secondary" type="submit">Save raw responses to private local data folder</button></form>
@@ -650,18 +683,27 @@ def render_page(session: BrowserSession, config: AppConfig, notice: str = "",
         chart = render_chart(session, collected, can_fetch_binary, sandbox, coverage)
     else:
         controls += coverage
-    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>Personal FHIR Explorer</title><link rel="stylesheet" href="/static/app.css">
-      <link rel="stylesheet" href="/static/chart.css"><script src="/static/app.js" defer></script></head>
-      <body><header class="topbar"><h1>Personal FHIR Explorer</h1>{navigation}{mode_switch}</header>
-      <main>{banner}{progress}
+    sidebar = f'''<aside class="sidebar"><section class="card"><p class="eyebrow">SMART discovery</p><h2>Server metadata</h2>{discovery_request}{discovery_json}</section>
+      {authorization_panel}{token_panel}<section class="card"><p class="eyebrow">Redacted event trace</p><h2>OAuth and FHIR steps</h2>{_event_list(session)}</section>
+      <section class="card"><p class="eyebrow">How this flow works</p><ol><li>Discover server endpoints and capabilities.</li><li>Send a standalone authorization request with state and a PKCE S256 challenge.</li><li>Validate the callback state, then redeem the one-time code with its verifier.</li><li>Use the in-memory bearer token for patient-scoped FHIR GET requests.</li></ol><p class="muted">Codes, state values, verifiers, tokens, cookies, and authorization headers are never displayed.</p></section></aside>'''
+    if saved:
+        mode_label = "SAVED EXPORT"
+        mode_note = progress = controls = ""
+        date = datetime.fromisoformat(saved["exported_at"]).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+        banner += f'''<div class="notice">Saved export · {_SOURCE_NAMES[saved["environment"]]} · {_e(date)}
+          · Read-only · No live connection</div>'''
+        summary = f'''<section class="card"><h2>{_e(patient_name(session.patient))}</h2>
+          {patient_response_panel}<details><summary>Export manifest</summary><pre>{_json(saved)}</pre></details>
+          <form method="post" action="/disconnect"><input type="hidden" name="csrf" value="{_e(session.csrf_token)}">
+          <button class="secondary" type="submit">Close export</button></form></section>'''
+        sidebar = f'<aside class="sidebar">{coverage}</aside>'
+    content = f'''{banner}{progress}
       {f'<section id="chart">{chart}</section>' if chart else ""}
       <div id="technical">{technical_notice}{mode_note}<p class="privacy-note">Local session · Read-only FHIR access · {_e(mode_label)}</p>
       <div class="layout"><div class="primary">{exports}{summary}{overview_html}{controls}{comparison_html}{request_history}{queries}</div>
-      <aside class="sidebar"><section class="card"><p class="eyebrow">SMART discovery</p><h2>Server metadata</h2>{discovery_request}{discovery_json}</section>
-      {authorization_panel}{token_panel}<section class="card"><p class="eyebrow">Redacted event trace</p><h2>OAuth and FHIR steps</h2>{_event_list(session)}</section>
-      <section class="card"><p class="eyebrow">How this flow works</p><ol><li>Discover server endpoints and capabilities.</li><li>Send a standalone authorization request with state and a PKCE S256 challenge.</li><li>Validate the callback state, then redeem the one-time code with its verifier.</li><li>Use the in-memory bearer token for patient-scoped FHIR GET requests.</li></ol><p class="muted">Codes, state values, verifiers, tokens, cookies, and authorization headers are never displayed.</p></section></aside></div>
-      </div></main><footer>Runs on loopback only. No external fonts, scripts, analytics, or data service.</footer></body></html>'''
+      {sidebar}</div>
+      </div>'''
+    return _page_shell(mode_switch, content, navigation)
 
 
 def render_epic_authorization(authorization_url: str, *, production: bool = False) -> str:

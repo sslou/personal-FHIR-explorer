@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime
 import hmac
 import re
 from pathlib import Path
@@ -19,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .chart import render_chart_browser
 from .config import AppConfig, LOOPBACK_HOSTS, PRODUCTION_DISABLED, load_production_config, load_config
-from .export import delete_export, list_exports, write_export
+from .export import delete_export, list_exports, load_export, saved_exports, write_export
 from .fhir_client import DiscoveryResponse, HttpGateway, RetrievalLimitError, SMART_CONFIGURATION_PATH, capture_get
 from .mock_data import MOCK_TOKEN_ENDPOINT, MockGateway
 from .presets import (ALL_AUTHORIZED_PRESET_KEY, ALL_SELECTED_PRESET_KEY, API_OPTIONS, COMPARE_OBSERVATIONS_PRESET_KEY,
@@ -207,7 +208,11 @@ def _make_app(default: _ModeRuntime, modes: dict[str, _ModeRuntime], store: Sess
             else:
                 request.state.runtime = modes.get(session.mode or "", default) if session else default
             # Stop only sets a flag. It must not wait behind the batch holding the lock.
-            if session and session.retrieval and request.method == "POST" and request.url.path != "/retrieval/stop":
+            if (session and session.mode == "saved"
+                    and request.url.path not in {"/", "/disconnect", "/mode", "/open-export"}
+                    and not request.url.path.startswith("/static/")):
+                response = Response("Close the saved export first.", status_code=409)
+            elif session and session.retrieval and request.method == "POST" and request.url.path != "/retrieval/stop":
                 response = Response("Stop retrieval before starting another action.", status_code=409)
             elif session and request.url.path != "/retrieval/stop" and (
                     request.method == "POST" or request.url.path == "/oauth/callback"):
@@ -292,9 +297,42 @@ def _make_app(default: _ModeRuntime, modes: dict[str, _ModeRuntime], store: Sess
                 )]
             except OSError:
                 notice = notice or "The app could not list the local exports."
-        response = HTMLResponse(render_page(session, config, notice, paths, sandbox_issue=sandbox_issue))
+        snapshots = None
+        if session.mode == "saved" and session.saved_manifest is None:
+            try:
+                snapshots = [(folder.name, folder.parents[2].name,
+                              datetime.fromtimestamp(folder.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"))
+                             for folder in saved_exports()]
+            except (OSError, ValueError, OverflowError):
+                snapshots = []
+                notice = "The app could not list the local exports."
+        try:
+            response = HTMLResponse(render_page(session, config, notice, paths, sandbox_issue=sandbox_issue,
+                                                snapshots=snapshots))
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RecursionError):
+            if session.saved_manifest is None:
+                raise
+            store.delete(session.session_id)
+            return _notice("Could not display this export. Check the saved files.")
         if request.cookies.get(COOKIE_NAME) != session.session_id:
             _cookie(response, session, config.active.redirect_uri)
+        return response
+
+    @application.post("/open-export")
+    async def open_export(request: Request):
+        form = await _form(request)
+        session = _validate_csrf(form, _get_session(request, store))
+        if session.patient_id or session.pending or session.access_token:
+            return Response("Disconnect before opening a saved export.", status_code=409)
+        snapshot = store.create(mode="saved")
+        try:
+            load_export(form.get("export_id", ""), snapshot)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RecursionError):
+            store.delete(snapshot.session_id)
+            return _notice("Could not open this export. Check that the saved files are complete and unchanged.")
+        store.delete(session.session_id)
+        response = RedirectResponse("/", status_code=303)
+        _cookie(response, snapshot, default.config.active.redirect_uri)
         return response
 
     @application.post("/mode")
@@ -302,9 +340,12 @@ def _make_app(default: _ModeRuntime, modes: dict[str, _ModeRuntime], store: Sess
         form = await _form(request)
         session = _validate_csrf(form, _get_session(request, store))
         target = form.get("mode", "")
-        if target == request.state.runtime.config.mode:
+        if target == (session.mode or request.state.runtime.config.mode) and not session.saved_manifest:
             return RedirectResponse("/", status_code=303)
-        if target == "production":
+        if target == "saved":
+            target_config = default.config
+            mode_label = "Saved Exports"
+        elif target == "production":
             try:
                 target_config = load_production_config(default.config)
             except (OSError, UnicodeError):
@@ -325,7 +366,8 @@ def _make_app(default: _ModeRuntime, modes: dict[str, _ModeRuntime], store: Sess
         session = store.create(mode=target)
         if target == "production":
             session.production_config = target_config
-        response = _notice(f"Switched to {mode_label}. Connect to start a new session.")
+        response = (RedirectResponse("/", status_code=303) if target == "saved" else
+                    _notice(f"Switched to {mode_label}. Connect to start a new session."))
         _cookie(response, session, target_config.active.redirect_uri)
         return response
 
@@ -879,6 +921,9 @@ def _make_app(default: _ModeRuntime, modes: dict[str, _ModeRuntime], store: Sess
     async def disconnect(request: Request):
         form = await _form(request)
         session = _validate_csrf(form, _get_session(request, store))
+        if session.saved_manifest is not None:
+            session.clear_connection()
+            return _notice("Saved export closed. The files remain on disk.")
         session.clear_connection()
         session.discovery = None
         session.discovery_request = None

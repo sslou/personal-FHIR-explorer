@@ -9,6 +9,7 @@ Explore one patient’s health records in a local, read-only web app. Browse a t
 | A sample chart and simulated sign-in | [Offline Simulation](#try-the-offline-demo) | Conda and a desktop browser |
 | SMART on FHIR authorization and live API responses | [Epic Sandbox](#connect-to-epic-sandbox) | A sandbox client ID and a synthetic patient account |
 | Your own MyChart records | [Production Server](#connect-to-a-production-server) | A production registration accepted by the supported health system |
+| A previously saved chart | [Saved Exports](#export-and-deletion) | An export in the app's local folder |
 
 Review the [disclaimer](#disclaimer) and [Terms of Use and Privacy Policy](TERMS.md) before using the viewer.
 
@@ -141,7 +142,11 @@ In **FHIR details**, choose **Save raw responses to private local data folder**.
 | Linux | `$XDG_DATA_HOME/PersonalFHIRExplorer/exports/`, defaulting to `~/.local/share/PersonalFHIRExplorer/exports/` |
 | Windows | `%LOCALAPPDATA%/PersonalFHIRExplorer/exports/` |
 
-Use **Confirm deletion** and **Delete this export** to remove a saved copy. Backups and synchronized folders may retain copies.
+Select **Saved Exports** in the top bar. Switching from an active connection clears unsaved records. Choose **Open export** by source and modification time. Keep the original folder structure and files together in the app's export directory.
+
+**Anyone who can access the running local viewer can open saved exports without a MyChart sign-in.** Use it on a private device. **Chart review** shows saved records and attachments. **FHIR details** shows saved responses, requests and the export manifest. Neither tab fetches missing pages or new records. **Close export** clears the view and keeps the files.
+
+To remove a saved copy, use **Confirm deletion** and **Delete this export** in a connected session for that patient. Backups and synchronized folders may retain copies.
 
 **Disconnect** clears the local connection and in-memory results. Saved exports remain on disk. MyChart sign-out and consent revocation are separate actions. Local sessions expire after one hour. The viewer keeps access tokens in memory and does not request refresh tokens.
 

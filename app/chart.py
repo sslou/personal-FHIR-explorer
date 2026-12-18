@@ -111,7 +111,8 @@ def _note(record: Record, binaries: dict[str, dict[str, Any]], session: BrowserS
               <input type="hidden" name="attachment" value="{escape(url)}">
               <button class="secondary" type="submit">Load {escape(label)}</button></form>''')
         else:
-            sections.append(f'<p>{escape(label)} · Attachment access unavailable</p>')
+            message = "Not saved in this export" if session.saved_manifest else "Attachment access unavailable"
+            sections.append(f'<p>{escape(label)} · {message}</p>')
     return "".join(sections) or '<p class="muted">No linked content in this document.</p>'
 
 
@@ -202,7 +203,15 @@ def render_chart(session: BrowserSession, collected: list[Record], can_read: boo
         <div><h2>{escape(name)}</h2><span>DOB {escape(str(patient.get("birthDate", "—")))}</span></div>
         <div class="chart-id">Patient ID <strong>{escape(session.patient_id or "")}</strong></div>
         <form method="post" action="/disconnect"><input type="hidden" name="csrf" value="{escape(session.csrf_token)}">
-        <button class="secondary" type="submit">Disconnect</button></form></div>'''
+        <button class="secondary" type="submit">{"Close export" if session.saved_manifest else "Disconnect"}</button></form></div>'''
+    if session.saved_manifest:
+        records = [r for r in collected if r.resource.get("resourceType") != "Binary"]
+        warnings = sum(bool(q.incomplete_reason) for q in session.queries)
+        status = f"Retrieval status · {len(records)} records saved"
+        if warnings:
+            status += f" · {warnings} incomplete requests"
+        browser = render_chart_browser(records, session, False) if records else '<p>No chart records in this export.</p>'
+        return f'{heading}<div class="chart-progress"><details><summary>{status}</summary>{coverage}</details></div>{browser}'
     if not session.access_token:
         load = '<p class="warning">Session expired. Disconnect and sign in again to load more records.</p>'
     elif not groups:

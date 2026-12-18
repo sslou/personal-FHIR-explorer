@@ -1,5 +1,12 @@
 "use strict";
 
+document.querySelector(".mode-switch[data-confirm-switch]")?.addEventListener("submit", event => {
+  if (event.submitter?.value === "saved" &&
+      !window.confirm("Switch to Saved Exports? This disconnects the current session and clears unsaved records.")) {
+    event.preventDefault();
+  }
+});
+
 const epicAuthorizationLink = document.querySelector("#epic-authorization-link");
 if (epicAuthorizationLink) {
   window.location.replace(epicAuthorizationLink.href);

@@ -178,3 +178,20 @@ class ProductionTests(unittest.TestCase):
         self.assertNotIn("fixture-lab", switched.text)
         self.assertNotIn(manifest.parent.name, switched.text)
         self.assertEqual(self.post("/export", confirm_export="yes").status_code, 403)
+
+    def test_saved_production_chart_works_offline(self) -> None:
+        self.select_production()
+        self.authorize()
+        self.post("/query", confirm_patient="yes", preset="all-authorized")
+        self.post("/export", confirm_export="yes")
+        manifest, = (self.exports / "production").rglob("manifest.json")
+        self.post("/disconnect")
+        self.calls.clear()
+        picker = self.post("/mode", mode="saved")
+        self.csrf = hidden_inputs(picker.text)["csrf"]
+        self.assertNotIn(self.patient, picker.text)
+        page = self.post("/open-export", export_id=manifest.parent.name)
+        self.assertIn("Saved export · Production", page.text)
+        self.assertIn("fixture-lab", page.text)
+        self.assertNotIn("Connect to MyChart", page.text)
+        self.assertEqual(self.calls, [])
