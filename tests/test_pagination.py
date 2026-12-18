@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
+from threading import Event
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
@@ -81,6 +84,91 @@ def connected_test_client(gateway, config=None):
 
 
 class PaginationTests(unittest.TestCase):
+    def test_stop_after_first_attachment_keeps_the_document_and_binary(self) -> None:
+        waiting, resume = Event(), Event()
+
+        class AttachmentGateway(FakeSandboxGateway):
+            async def get(self, url: str, access_token: str, base_url: str) -> tuple:
+                self.calls.append(url)
+                if "/Binary/" in url:
+                    waiting.set()
+                    if not await asyncio.to_thread(resume.wait, 5):
+                        raise TimeoutError("Attachment request did not resume")
+                    body = {"resourceType": "Binary", "id": url.rsplit("/", 1)[1]}
+                else:
+                    doc = {"resourceType": "DocumentReference", "id": "note",
+                           "subject": {"reference": f"Patient/{PATIENT_ID}"},
+                           "content": [{"attachment": {"url": f"Binary/{key}"}} for key in ("a", "b")]}
+                    body = {"resourceType": "Bundle", "entry": [{"resource": doc}]}
+                return 200, body, {}, len(json.dumps(body)), 1.0
+
+        gateway = AttachmentGateway()
+        client, _, session = connected_test_client(gateway)
+        session.selected_api_variants = ["document_references", "binary_notes"]
+        with client, ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(self.query, client, session.csrf_token, ALL_AUTHORIZED_PRESET_KEY)
+            try:
+                self.assertTrue(waiting.wait(3))
+                headers = {"X-CSRF-Token": session.csrf_token}
+                data = client.get("/retrieval?chart=true", headers=headers).json()
+                self.assertEqual((data["attachments"], data["links"]), (0, 2))
+                self.assertEqual(data["current"], "Linked attachments")
+                self.assertIn("Not loaded yet", data["chart"])
+                unchanged = client.get(f'/retrieval?chart=true&since={data["requests"]}', headers=headers)
+                self.assertNotIn("chart", unchanged.json())
+                stop = {"csrf": session.csrf_token, "run": data["run"]}
+                self.assertEqual(client.post("/retrieval/stop", data=stop).status_code, 204)
+            finally:
+                resume.set()
+            self.assertIn("Retrieval stopped", task.result().text)
+            self.assertEqual(len(gateway.calls), 2)
+            self.assertEqual(session.loaded_attachments, {"Binary/a"})
+
+    def test_live_progress_and_stop_during_paging(self) -> None:
+        waiting, resume = Event(), Event()
+
+        class DelayedGateway(FakeSandboxGateway):
+            async def get(self, url: str, access_token: str, base_url: str) -> tuple:
+                if "cursor=page2" in url:
+                    waiting.set()
+                    if not await asyncio.to_thread(resume.wait, 5):
+                        raise TimeoutError("Stop did not reach the active retrieval")
+                return await super().get(url, access_token, base_url)
+
+        gateway = DelayedGateway()
+        client, _, session = connected_test_client(gateway)
+        session.selected_api_variants = ["obs_labs", "obs_vitals"]
+        headers = {"X-CSRF-Token": session.csrf_token}
+        with client, ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(self.query, client, session.csrf_token, ALL_AUTHORIZED_PRESET_KEY)
+            try:
+                self.assertTrue(waiting.wait(3))
+                self.assertEqual(client.get("/retrieval?chart=true").status_code, 403)
+                response = client.get("/retrieval", headers=headers)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                data = response.json()
+                self.assertTrue(data["active"])
+                self.assertNotIn("chart", data)
+                self.assertNotIn(PATIENT_ID, response.text)
+                self.assertEqual((data["groups"], data["processed"]), (2, 0))
+                self.assertEqual((data["pages"], data["records"]), (1, 1))
+                self.assertEqual(data["bytes"], session.response_bytes)
+                chart = client.get("/retrieval?chart=true", headers=headers).json()["chart"]
+                self.assertIn("record-row", chart)
+                self.assertEqual(client.post("/retrieval/stop", data={"run": data["run"]}).status_code, 403)
+                self.assertEqual(self.query(client, session.csrf_token).status_code, 409)
+                stop = {"csrf": session.csrf_token, "run": "previous"}
+                self.assertEqual(client.post("/retrieval/stop", data=stop).status_code, 409)
+                stop["run"] = data["run"]
+                self.assertEqual(client.post("/retrieval/stop", data=stop).status_code, 204)
+                self.assertTrue(client.get("/retrieval", headers=headers).json()["stopping"])
+            finally:
+                resume.set()
+            self.assertIn("Retrieval stopped", task.result().text)
+            self.assertEqual(len(gateway.calls), 2)
+            self.assertEqual(session.queries[0].unique_resource_count, 2)
+            self.assertEqual(client.get("/retrieval", headers=headers).json(), {"active": False})
+
     def test_retrieve_all_respects_grants_paging_and_session_limits(self) -> None:
         gateway = FakeSandboxGateway()
         client, _, session = connected_test_client(gateway)
@@ -95,6 +183,7 @@ class PaginationTests(unittest.TestCase):
             session.response_bytes = 48 * 1024 * 1024
             page = self.query(client, session.csrf_token, ALL_AUTHORIZED_PRESET_KEY)
             self.assertIn("Session exceeded", page.text)
+            self.assertIsNone(session.retrieval)
             self.assertEqual(len(session.queries), 1)
             session.response_count = 500
             page = self.query(client, session.csrf_token, ALL_AUTHORIZED_PRESET_KEY)
@@ -108,6 +197,7 @@ class PaginationTests(unittest.TestCase):
             session.selected_api_variants = ["obs_labs", "obs_vitals"]
             page = self.query(client, session.csrf_token, ALL_AUTHORIZED_PRESET_KEY)
             self.assertIn("Retry-After", page.text)
+            self.assertIsNone(session.retrieval)
             self.assertEqual(len(gateway.calls), 1)
 
     def test_epic_page_sized_totals_do_not_hide_a_continuation(self):

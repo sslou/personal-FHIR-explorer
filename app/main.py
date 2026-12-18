@@ -14,9 +14,10 @@ import webbrowser
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from .chart import render_chart_browser
 from .config import AppConfig, LOOPBACK_HOSTS, PRODUCTION_DISABLED, load_production_config, load_config
 from .export import delete_export, list_exports, write_export
 from .fhir_client import DiscoveryResponse, HttpGateway, RetrievalLimitError, SMART_CONFIGURATION_PATH, capture_get
@@ -27,7 +28,8 @@ from .presets import (ALL_AUTHORIZED_PRESET_KEY, ALL_SELECTED_PRESET_KEY, API_OP
                       observation_category_presets, observation_comparison_presets,
                       preset_is_available, resources_for_api_options, selected_query_presets, valid_patient_id)
 from .queries import FhirQueries, linked_attachments, linked_specimen_ids
-from .session_store import BrowserSession, PendingAuthorization, QueryResult, SessionStore
+from .records import collect_records
+from .session_store import BrowserSession, PendingAuthorization, QueryResult, RetrievalProgress, SessionStore
 from .sandbox_patients import SANDBOX_TEST_PATIENTS
 from .smart_auth import (build_authorization_url, create_pkce_pair, create_state, redact_mapping,
                          patient_scope_allows, smart_scopes, validate_discovery_endpoints)
@@ -204,7 +206,11 @@ def _make_app(default: _ModeRuntime, modes: dict[str, _ModeRuntime], store: Sess
                 request.state.runtime = _ModeRuntime(config, gateway, FhirQueries(config, gateway))
             else:
                 request.state.runtime = modes.get(session.mode or "", default) if session else default
-            if session and (request.method == "POST" or request.url.path == "/oauth/callback"):
+            # Stop only sets a flag. It must not wait behind the batch holding the lock.
+            if session and session.retrieval and request.method == "POST" and request.url.path != "/retrieval/stop":
+                response = Response("Stop retrieval before starting another action.", status_code=409)
+            elif session and request.url.path != "/retrieval/stop" and (
+                    request.method == "POST" or request.url.path == "/oauth/callback"):
                 async with session.mutation_lock:
                     response = await call_next(request)
             else:
@@ -235,6 +241,39 @@ def _make_app(default: _ModeRuntime, modes: dict[str, _ModeRuntime], store: Sess
     @application.exception_handler(ValueError)
     async def invalid_request(_request: Request, _exception: ValueError):
         return Response("The request was invalid. Review the form and try again.", status_code=400)
+
+    @application.get("/retrieval")
+    async def retrieval_status(request: Request, chart: bool = False, since: int = -1) -> Response:
+        session = _get_session(request, store)
+        if not session or not _same_token(request.headers.get("X-CSRF-Token", ""), session.csrf_token):
+            return Response(status_code=403)
+        progress = session.retrieval
+        if not session.patient_confirmed or not progress:
+            return JSONResponse({"active": False})
+        records = [r for r in collect_records(session.queries) if r.resource.get("resourceType") != "Binary"]
+        links = {url for q in session.queries if q.resource_type == "DocumentReference"
+                 for url in linked_attachments(q)}
+        data: dict[str, Any] = {
+            "active": True, "run": progress.run_id, "stopping": progress.stopping,
+            "current": progress.current, "processed": progress.processed, "groups": progress.groups,
+            "pages": progress.pages, "elapsed": int(time.monotonic() - progress.started),
+            "records": len(records), "attachments": len(session.loaded_attachments),
+            "links": len(links), "bytes": session.response_bytes, "requests": session.response_count,
+        }
+        if chart and records and since != session.response_count:
+            can_read = bool(binary_api_keys.intersection(session.enabled_api_variants))
+            data["chart"] = render_chart_browser(records, session, can_read)
+        return JSONResponse(data)
+
+    @application.post("/retrieval/stop")
+    async def stop_retrieval(request: Request) -> Response:
+        form = await _form(request)
+        session = _validate_csrf(form, _get_session(request, store))
+        progress = session.retrieval
+        if not progress or form.get("run") != progress.run_id:
+            return Response(status_code=409)
+        progress.stopping = True
+        return Response(status_code=204)
 
     @application.get("/", response_class=HTMLResponse)
     async def home(request: Request):
@@ -644,46 +683,58 @@ def _make_app(default: _ModeRuntime, modes: dict[str, _ModeRuntime], store: Sess
             binary_selected = binary_api_keys.intersection(enabled)
             attachment_budget = MAX_BATCH_ATTACHMENTS
             rate_limited = False
-            for batch_preset_key in batch_presets:
-                if rate_limited or not _has_live_token(session):
-                    break
-                if (batch_preset_key == "specimens" and not config.is_mock
-                        and not linked_specimen_ids(session, config.active.fhir_base_url)):
-                    skipped_specimens = True
-                    continue
-                batch_preset = PRESETS[batch_preset_key]
-                params = [*batch_preset.default_parameters, ("_count", count)]
-                requested_sort = batch_sort if "_sort" in batch_preset.allowed_parameters else ""
-                if requested_sort:
-                    params.append(("_sort", requested_sort))
-                result = await fhir_queries.search(session, batch_preset_key, params,
-                                                   newest_first=config.is_mock or not requested_sort)
-                batch_results.append(result)
-                while retrieve_all and result.next_url and _has_live_token(session):
-                    await fhir_queries.next_page(session, result)
-                if result.request_events[-1]["status"] == 429:
-                    rate_limited = True
-                    break
+            progress = RetrievalProgress(groups=len(batch_presets))
+            if retrieve_all:
+                session.retrieval = progress
+            try:
+                for batch_preset_key in batch_presets:
+                    if progress.stopping or rate_limited or not _has_live_token(session):
+                        break
+                    if (batch_preset_key == "specimens" and not config.is_mock
+                            and not linked_specimen_ids(session, config.active.fhir_base_url)):
+                        skipped_specimens = True
+                        progress.processed += 1
+                        continue
+                    batch_preset = PRESETS[batch_preset_key]
+                    progress.current = batch_preset.label
+                    params = [*batch_preset.default_parameters, ("_count", count)]
+                    requested_sort = batch_sort if "_sort" in batch_preset.allowed_parameters else ""
+                    if requested_sort:
+                        params.append(("_sort", requested_sort))
+                    result = await fhir_queries.search(session, batch_preset_key, params,
+                                                       newest_first=config.is_mock or not requested_sort)
+                    batch_results.append(result)
+                    progress.pages += 1
+                    while retrieve_all and not progress.stopping and result.next_url and _has_live_token(session):
+                        await fhir_queries.next_page(session, result)
+                        progress.pages += 1
+                    if result.request_events[-1]["status"] == 429:
+                        rate_limited = True
+                        break
 
-                if batch_preset.resource_type == "DocumentReference" and binary_selected:
-                    for reference, label in linked_attachments(result).items():
-                        if (not retrieve_all and not attachment_budget) or not _has_live_token(session):
-                            break
-                        attachment_budget -= 1
-                        if reference in session.loaded_attachments:
-                            continue
-                        try:
-                            binary_result = await fhir_queries.read_binary(session, reference, label)
-                        except ValueError as exc:
-                            skipped_binary += 1
-                            session.add_event("Binary read skipped", str(exc))
-                        else:
-                            batch_results.append(binary_result)
-                            if binary_result.request_events[-1]["status"] == 429:
-                                rate_limited = True
+                    if batch_preset.resource_type == "DocumentReference" and binary_selected:
+                        for reference, label in linked_attachments(result).items():
+                            if progress.stopping or (not retrieve_all and not attachment_budget) or not _has_live_token(session):
                                 break
-                if not _has_live_token(session):
-                    break
+                            attachment_budget -= 1
+                            if reference in session.loaded_attachments:
+                                continue
+                            try:
+                                progress.current = "Linked attachments"
+                                binary_result = await fhir_queries.read_binary(session, reference, label)
+                            except ValueError as exc:
+                                skipped_binary += 1
+                                session.add_event("Binary read skipped", str(exc))
+                            else:
+                                batch_results.append(binary_result)
+                                if binary_result.request_events[-1]["status"] == 429:
+                                    rate_limited = True
+                                    break
+                    if progress.stopping or rate_limited or not _has_live_token(session):
+                        break
+                    progress.processed += 1
+            finally:
+                session.retrieval = None
 
             succeeded = sum(
                 item.request_events[-1]["status"] == 200 and not item.partial_reason
@@ -705,6 +756,8 @@ def _make_app(default: _ModeRuntime, modes: dict[str, _ModeRuntime], store: Sess
                           "Inspect each response below.")
             else:
                 notice = f"All-selected request finished: {succeeded} FHIR GET request(s) succeeded. Inspect each response below."
+            if progress.stopping:
+                notice = "Retrieval stopped. Loaded records were kept. " + notice
             if rate_limited:
                 notice += " Epic rate limited this session. Check Retry-After before retrying."
             if skipped_specimens:

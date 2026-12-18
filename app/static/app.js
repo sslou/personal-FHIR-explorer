@@ -70,23 +70,153 @@ document.addEventListener("click", (event) => {
 
 document.addEventListener("DOMContentLoaded", updateQueryParameters);
 
+let chartListeners;
+
+function refreshChart(content, final = false) {
+  const chart = document.querySelector("#chart");
+  const category = chart.querySelector('[data-section][aria-pressed="true"]')?.dataset.section;
+  const selected = chart.querySelector('.record-row[aria-pressed="true"]')?.getAttribute("aria-controls");
+  const filter = chart.querySelector("#chart-filter input");
+  const focus = document.activeElement;
+  const listTop = chart.querySelector(".record-list")?.scrollTop ?? 0;
+  const readerTop = chart.querySelector(".chart-reader")?.scrollTop ?? 0;
+  const notes = [...chart.querySelectorAll(".record-detail:not([hidden]) .note-copy")].map(item => item.open);
+  const trend = chart.querySelector("#trend-view:not([hidden]) .trend:not([hidden]) a")?.hash;
+  if (final) {
+    document.querySelector("main").replaceWith(content.querySelector("main"));
+    updateQueryParameters();
+  } else {
+    const browser = chart.querySelector(".chart-browser");
+    if (browser) browser.replaceWith(content);
+    else chart.append(content);
+  }
+  const updated = document.querySelector("#chart");
+  setupChart(updated, {category, selected, search: filter?.value, trend});
+  const input = updated.querySelector("#chart-filter input");
+  if (filter && focus === filter && input) {
+    input.focus({preventScroll: true});
+    input.setSelectionRange(filter.selectionStart, filter.selectionEnd);
+  }
+  const list = updated.querySelector(".record-list");
+  if (list) {
+    list.scrollTop = listTop;
+    updated.querySelector(".chart-reader").scrollTop = readerTop;
+    // A newly loaded RTF copy can change which preview opens by default.
+    const copies = updated.querySelectorAll(".record-detail:not([hidden]) .note-copy");
+    if (copies.length === notes.length && copies[0]?.closest(".record-detail").id === selected) {
+      copies.forEach((item, index) => { item.open = notes[index]; });
+    }
+  }
+}
+
+async function monitorRetrieval(form, submitter) {
+  const progressPanel = document.querySelector("#retrieval");
+  const body = form && new URLSearchParams(new FormData(form, submitter));
+  const csrf = document.querySelector('input[name="csrf"]').value;
+  const stop = progressPanel.querySelector("button");
+  const title = progressPanel.querySelector("h2");
+  const bar = progressPanel.querySelector("progress");
+  const counts = progressPanel.querySelector(".retrieval-counts");
+  let run, timer, done = false, lastChart = 0, lastRequest = -1;
+  progressPanel.hidden = false;
+  document.querySelector("main > .notice")?.remove();
+  document.querySelector('[data-view="chart"]').click();
+  const buttons = document.querySelectorAll('button[type="submit"]:not(:disabled), [data-view="technical"]');
+  buttons.forEach(button => button.disabled = true);
+  stop.onclick = async () => {
+    stop.disabled = true;
+    title.textContent = "Stopping after the current request…";
+    try {
+      const response = await fetch("/retrieval/stop", {method: "POST", body: new URLSearchParams({csrf, run})});
+      if (!response.ok) throw new Error();
+    } catch {
+      title.textContent = "Could not confirm stop. Check retrieval status.";
+      stop.disabled = false;
+    }
+  };
+
+  async function poll() {
+    try {
+      const update = Date.now() - lastChart >= 3000 && !document.hidden;
+      const url = update ? "/retrieval?chart=true&since=" + lastRequest : "/retrieval";
+      const response = await fetch(url, {headers: {"X-CSRF-Token": csrf}});
+      if (done) return;
+      if (response.status === 403) return location.replace("/");
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (done) return;
+      if (!data.active) {
+        if (!form) return location.replace("/");
+      } else {
+        run = data.run;
+        stop.disabled = data.stopping;
+        const label = data.stopping ? "Stopping after the current request…" : "Retrieving " + data.current;
+        if (title.textContent !== label) title.textContent = label;
+        bar.max = data.groups;
+        bar.value = data.processed;
+        const seconds = String(data.elapsed % 60).padStart(2, "0");
+        progressPanel.querySelector("#elapsed").textContent = Math.floor(data.elapsed / 60) + ":" + seconds;
+        const stats = [
+          data.processed + " / " + data.groups + " groups processed",
+          data.pages + " page requests",
+          data.records.toLocaleString() + " records loaded",
+          data.attachments + " / " + data.links + " known attachments",
+          (data.bytes < 1048576 ? Math.ceil(data.bytes / 1024) + " KiB" :
+            (data.bytes / 1048576).toFixed(2) + " MiB") + " received this session"
+        ];
+        counts.replaceChildren(...stats.map(stat => {
+          const span = document.createElement("span");
+          span.textContent = stat;
+          return span;
+        }));
+        if (update) lastChart = Date.now();
+        if (data.chart && data.requests !== lastRequest) {
+          refreshChart(new DOMParser().parseFromString(data.chart, "text/html").querySelector(".chart-browser"));
+          lastRequest = data.requests;
+        }
+      }
+    } catch {
+      title.textContent = "Progress unavailable. Retrying…";
+    }
+    if (!done) timer = setTimeout(poll, 1000);
+  }
+
+  if (!form) return poll();
+  timer = setTimeout(poll, 350);
+  let page;
+  try {
+    const response = await fetch("/query", {method: "POST", body});
+    if (!response.ok) throw new Error();
+    page = new DOMParser().parseFromString(await response.text(), "text/html");
+  } catch {
+    // The POST may still be running. Observe it without resubmitting.
+    form = null;
+    title.textContent = "Checking retrieval status…";
+    return;
+  }
+  done = true;
+  clearTimeout(timer);
+  if (!page.querySelector("#chart") || page.querySelector('input[name="csrf"]')?.value !== csrf) {
+    return location.replace("/");
+  }
+  buttons.forEach(button => button.disabled = false);
+  refreshChart(page, true);
+}
+
 document.addEventListener("submit", event => {
   const form = event.target;
   if (new URL(form.action).pathname !== "/query") return;
-  if (form.getAttribute("aria-busy") === "true") {
-    event.preventDefault();
-    return;
-  }
   const preset = form.querySelector("select[name=preset]")?.value ?? event.submitter?.value;
-  if (preset !== "all-authorized") return;
-  form.setAttribute("aria-busy", "true");
-  const status = document.createElement("p");
-  status.setAttribute("role", "status");
-  status.textContent = "Retrieving authorized pages and attachments. Leave this tab open.";
-  form.after(status);
+  const panel = document.querySelector("#retrieval");
+  if (preset !== "all-authorized" || !panel) return;
+  event.preventDefault();
+  if (panel.hidden) monitorRetrieval(form, event.submitter);
 });
 
-function setupChart(chart) {
+function setupChart(chart, previous) {
+  chartListeners?.abort();
+  chartListeners = new AbortController();
+  const options = {signal: chartListeners.signal};
   const technical = document.querySelector("#technical");
   const views = document.querySelectorAll("[data-view]");
   const tabs = [...chart.querySelectorAll("[data-section]")];
@@ -112,7 +242,7 @@ function setupChart(chart) {
   for (const button of views) button.addEventListener("click", () => {
     showView(button.dataset.view);
     window.scrollTo(0, 0);
-  });
+  }, options);
 
   // Only generated anchors are used for navigation. Search text and chart data stay in memory.
   chart.addEventListener("click", event => {
@@ -129,7 +259,7 @@ function setupChart(chart) {
     target.tabIndex = -1;
     target.focus({preventScroll: true});
     target.scrollIntoView({block: "center"});
-  });
+  }, options);
 
   function selectRecord(row) {
     if (active) {
@@ -197,7 +327,7 @@ function setupChart(chart) {
     if (category !== "Labs") selectTab(tabs.find(tab => tab.dataset.section === "Labs"));
     tests.value = button.dataset.trend;
     showTrends(true);
-  });
+  }, options);
 
   // A POST redirects to the same page. Preserve the view without storing patient data.
   document.addEventListener("submit", event => {
@@ -207,15 +337,27 @@ function setupChart(chart) {
     const fragment = chart.hidden ? "fhir" : category;
     const selection = path === "/fetch-binary" && active ? "/" + active.panel.id : "";
     form.action = path + "#" + fragment + selection;
-  });
+  }, options);
   const [fragment, panelId] = location.hash.slice(1).split("/");
-  showView(fragment === "fhir" ? "technical" : "chart");
+  showView(!previous && fragment === "fhir" ? "technical" : "chart");
   if (tabs.length) {
-    selectTab(tabs.find(tab => tab.dataset.section === fragment) || tabs[0]);
-    const selected = rows.find(row => row.panel.id === panelId && !row.button.hidden);
+    selectTab(tabs.find(tab => tab.dataset.section === (previous?.category || fragment)) || tabs[0]);
+    if (previous?.search) {
+      filter.value = previous.search;
+      filterRecords();
+    }
+    const selected = rows.find(row => row.panel.id === (previous?.selected || panelId) && !row.button.hidden);
     if (selected) selectRecord(selected);
+    if (previous?.trend && tests) {
+      const index = [...trendView.querySelectorAll(".trend")].findIndex(item =>
+        [...item.querySelectorAll("a")].some(link => link.hash === previous.trend));
+      if (index >= 0) {
+        tests.selectedIndex = index;
+        showTrends(true);
+      }
+    }
   }
 }
 
-const chart = document.querySelector("#chart");
-if (chart) setupChart(chart);
+if (document.querySelector("#chart")) setupChart(document.querySelector("#chart"));
+if (document.querySelector('#retrieval[data-running="1"]')) monitorRetrieval(null);

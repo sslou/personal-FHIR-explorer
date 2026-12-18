@@ -118,6 +118,17 @@ class QueryResult:
 
 
 @dataclass
+class RetrievalProgress:
+    groups: int
+    run_id: str = field(default_factory=lambda: secrets.token_hex(12))
+    started: float = field(default_factory=time.monotonic)
+    current: str = ""
+    processed: int = 0
+    pages: int = 0
+    stopping: bool = False
+
+
+@dataclass
 class BrowserSession:
     session_id: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     created_at: float = field(default_factory=time.time)
@@ -152,6 +163,7 @@ class BrowserSession:
     production_config: AppConfig | None = None
     response_bytes: int = 0
     response_count: int = 0
+    retrieval: RetrievalProgress | None = None
 
     mutation_lock: Lock = field(default_factory=Lock, repr=False, compare=False)
 

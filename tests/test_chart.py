@@ -4,7 +4,7 @@ from copy import deepcopy
 import unittest
 
 from app.chart import render_chart
-from app.mock_data import BINARY_RESOURCE, OBSERVATIONS, PATIENT, RESOURCE_FIXTURES
+from app.mock_data import BINARY_RESOURCE, BINARY_RESOURCES, OBSERVATIONS, PATIENT, RESOURCE_FIXTURES
 from app.records import collect_records, lab_trends
 from app.session_store import BrowserSession, QueryResult
 from app.views import render_page
@@ -89,6 +89,22 @@ class ChartTests(unittest.TestCase):
         self.assertIn("Example text result", chart)
         self.assertIn("No eligible numeric lab results loaded", chart)
         self.assertNotIn("<svg", chart)
+
+    def test_note_prefers_readable_rtf_when_it_arrives_after_html(self) -> None:
+        self.add_search(RESOURCE_FIXTURES["DocumentReference"][0])
+        html = BINARY_RESOURCES["synthetic-binary-html-001"]
+        rtf = dict(BINARY_RESOURCES["synthetic-binary-rtf-001"], contentType="text/rtf; charset=UTF-8")
+        for resource in (html, rtf):
+            self.session.queries.append(QueryResult(
+                resource["id"], "Note", "", resource_type="Binary", pages=[resource],
+                attachment_reference="Binary/" + resource["id"]))
+            chart = render_chart(self.session, collect_records(self.session.queries), True, False, "")
+            expected = "HTML" if resource is html else "RTF"
+            self.assertEqual(chart.count('class="note-copy" open'), 1)
+            self.assertIn(f'class="note-copy" open><summary>{expected} synthetic note', chart)
+        rtf["data"] = ""
+        chart = render_chart(self.session, collect_records(self.session.queries), True, False, "")
+        self.assertIn('class="note-copy" open><summary>HTML synthetic note', chart)
 
     def test_note_only_uses_content_loaded_for_its_link(self) -> None:
         note = dict(RESOURCE_FIXTURES["DocumentReference"][0], author=[{"display": "Test author"}])

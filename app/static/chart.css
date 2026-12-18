@@ -26,6 +26,15 @@ body:has(#chart) .topbar { position: sticky; top: 0; z-index: 1; }
 main:has(#chart) { padding-top: .8rem; }
 main:has(#chart) .notice { font-size: .85rem; padding: .35rem .7rem; margin-bottom: .65rem; }
 #chart { min-width: 0; font-size: .93rem; }
+#retrieval { margin-bottom: .8rem; padding: .75rem 1rem; }
+.retrieval-heading, .retrieval-counts { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem 1.2rem; }
+.retrieval-heading h2 { margin: 0 auto 0 0; font-size: 1rem; }
+.retrieval-heading button { padding: .35rem .75rem; font-size: .88rem; }
+#retrieval progress { width: 100%; accent-color: #087570; height: .9rem; }
+.retrieval-counts, #elapsed { font-size: .9rem; font-variant-numeric: tabular-nums; font-weight: 600; }
+#retrieval .muted { font-size: .8rem; margin-top: .25rem; }
+body:has(#retrieval:not([hidden])) :is(.chart-start, .chart-progress, #chart a[href^="#"]) { display: none; }
+body:has(#retrieval:not([hidden])) .chart-browser { margin-top: .75rem; }
 #chart a { color: var(--accent); text-underline-offset: .17em; }
 #chart button { padding: .4rem .75rem; font-size: .89rem; }
 .patient-strip, .chart-start, .chart-browser {

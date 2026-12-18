@@ -634,7 +634,16 @@ def render_page(session: BrowserSession, config: AppConfig, notice: str = "",
                             or notice.startswith("Binary read completed")):
         technical_notice, banner = banner, ""
     navigation = chart = ""
+    progress = ""
     if session.patient:
+        progress = f'''<section class="card" id="retrieval" hidden data-running="{int(session.retrieval is not None)}">
+          <div class="retrieval-heading"><h2 role="status">Preparing retrieval…</h2>
+            <span id="elapsed"></span><button type="button" class="secondary" disabled>Stop retrieval</button></div>
+          <progress aria-label="Search groups processed"></progress>
+          <div class="retrieval-counts"></div>
+          <div class="muted">The bar tracks search groups, which vary in size. Total download size is unknown.
+          Stopping keeps loaded records. Leave this tab open.</div>
+        </section>'''
         navigation = '''<nav class="view-switch" aria-label="Patient views">
           <button type="button" data-view="chart" aria-pressed="true">Chart review</button>
           <button type="button" data-view="technical" aria-pressed="false">FHIR details</button></nav>'''
@@ -645,10 +654,10 @@ def render_page(session: BrowserSession, config: AppConfig, notice: str = "",
       <title>Personal FHIR Explorer</title><link rel="stylesheet" href="/static/app.css">
       <link rel="stylesheet" href="/static/chart.css"><script src="/static/app.js" defer></script></head>
       <body><header class="topbar"><h1>Personal FHIR Explorer</h1>{navigation}{mode_switch}</header>
-      <main>{banner}
+      <main>{banner}{progress}
       {f'<section id="chart">{chart}</section>' if chart else ""}
       <div id="technical">{technical_notice}{mode_note}<p class="privacy-note">Local session · Read-only FHIR access · {_e(mode_label)}</p>
-      <div class="layout"><div class="primary">{summary}{overview_html}{controls}{comparison_html}{request_history}{queries}{exports}</div>
+      <div class="layout"><div class="primary">{exports}{summary}{overview_html}{controls}{comparison_html}{request_history}{queries}</div>
       <aside class="sidebar"><section class="card"><p class="eyebrow">SMART discovery</p><h2>Server metadata</h2>{discovery_request}{discovery_json}</section>
       {authorization_panel}{token_panel}<section class="card"><p class="eyebrow">Redacted event trace</p><h2>OAuth and FHIR steps</h2>{_event_list(session)}</section>
       <section class="card"><p class="eyebrow">How this flow works</p><ol><li>Discover server endpoints and capabilities.</li><li>Send a standalone authorization request with state and a PKCE S256 challenge.</li><li>Validate the callback state, then redeem the one-time code with its verifier.</li><li>Use the in-memory bearer token for patient-scoped FHIR GET requests.</li></ol><p class="muted">Codes, state values, verifiers, tokens, cookies, and authorization headers are never displayed.</p></section></aside></div>

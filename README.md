@@ -54,6 +54,10 @@ Press **Ctrl+C** in the terminal to stop the server. Restart it after changing s
 
 **Load selected records** fetches one page per enabled search group and checks the first five distinct attachment links. Choose **Load more** to follow a single page link. **Retrieve all authorized records** follows available pages and requests linked attachments within the [retrieval limits](#retrieval-limits).
 
+During **Retrieve all authorized records**, keep the tab open. Browse and search the chart as records arrive. The progress bar tracks search groups processed. Groups vary in size, and more attachment links may appear on later pages. The viewer shows elapsed time and data received because the total size and time remaining are unknown.
+
+Select **Stop retrieval** to finish the current request and keep the records loaded so far. When retrieval ends, use **FHIR details** to inspect responses or export the partial chart.
+
 Open **Retrieval status** to check for more pages, missing permissions, exclusions and errors. Even a successful response can omit records. Select a search to inspect its response and any `OperationOutcome` messages. **Collected patient overview** counts each resource once by type and ID across overlapping searches.
 
 ## Connect to Epic Sandbox

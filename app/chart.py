@@ -81,20 +81,32 @@ def _trends(series: list[list[LabPoint]]) -> str:
       Text, missing units, ranges and values such as &lt;5 stay in Results.</p></div>'''
 
 
-def _note(record: Record, binaries: dict[str, dict[str, Any]], csrf: str, can_read: bool) -> str:
+def _note(record: Record, binaries: dict[str, dict[str, Any]], session: BrowserSession, can_read: bool) -> str:
     sections = []
-    opened = False
-    for url, label in dict(document_attachments(record.resource)).items():
+    attachments = dict(document_attachments(record.resource))
+    previews = {url: binary_text(binaries[url]) for url in attachments if url in binaries}
+    default_url = None
+    for url, text in previews.items():
+        if not text:
+            continue
+        media_type = str(binaries[url].get("contentType", "")).partition(";")[0].strip().lower()
+        if media_type in {"text/rtf", "application/rtf", "application/x-rtf"}:
+            default_url = url
+            break
+        if default_url is None:
+            default_url = url
+    for url, label in attachments.items():
         if url in binaries:
-            text = binary_text(binaries[url])
+            text = previews[url]
             content = escape(text) if text else "This format has no text preview."
-            expanded = " open" if text and not opened else ""
+            expanded = " open" if url == default_url else ""
             sections.append(f'<details class="note-copy"{expanded}><summary>{escape(label)}</summary>'
                             f'<div>{content}</div></details>')
-            opened = opened or bool(text)
+        elif can_read and session.retrieval:
+            sections.append(f'<p>{escape(label)} · Not loaded yet</p>')
         elif can_read:
             sections.append(f'''<form method="post" action="/fetch-binary">
-              <input type="hidden" name="csrf" value="{escape(csrf)}">
+              <input type="hidden" name="csrf" value="{escape(session.csrf_token)}">
               <input type="hidden" name="query_id" value="{escape(record.query.query_id)}">
               <input type="hidden" name="attachment" value="{escape(url)}">
               <button class="secondary" type="submit">Load {escape(label)}</button></form>''')
@@ -103,7 +115,7 @@ def _note(record: Record, binaries: dict[str, dict[str, Any]], csrf: str, can_re
     return "".join(sections) or '<p class="muted">No linked content in this document.</p>'
 
 
-def _chart_browser(records: list[Record], session: BrowserSession, can_read: bool) -> str:
+def render_chart_browser(records: list[Record], session: BrowserSession, can_read: bool) -> str:
     binaries = {q.attachment_reference: q.resources[0]["resource"] for q in session.queries
                 if q.attachment_reference and q.resources}
     records.sort(key=lambda r: date_order(resource_summary(r.resource)[1]), reverse=True)
@@ -153,7 +165,7 @@ def _chart_browser(records: list[Record], session: BrowserSession, can_read: boo
                 if ref.get("text") or bounds:
                     fields.append(("Reference range", str(ref.get("text") or bounds)))
         extra = "".join(f'<div><dt>{escape(k)}</dt><dd>{escape(v)}</dd></div>' for k, v in fields)
-        body = _note(record, binaries, session.csrf_token, can_read) if section == "Notes" else ""
+        body = _note(record, binaries, session, can_read) if section == "Notes" else ""
         trend = (f'<button type="button" class="secondary" data-trend="{trend_index[record.anchor]}">'
                  'View trend</button>' if record.anchor in trend_index else "")
         buttons.append(f'''<button type="button" class="record-row" data-category="{section}"
@@ -232,4 +244,4 @@ def render_chart(session: BrowserSession, collected: list[Record], can_read: boo
       <div class="chart-progress"><details><summary>Retrieval status · {" · ".join(summary)}</summary>
         {coverage}<p class="muted">Run the selected searches again for one page or all available pages.</p>{load}</details>
         <div class="chart-pages">{"".join(paging)}</div></div>
-      {_chart_browser(records, session, can_read)}'''
+      {render_chart_browser(records, session, can_read)}'''
